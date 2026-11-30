@@ -3,6 +3,15 @@
 # Called by launchd at 06:00 daily.
 
 BASE="/Users/gabriellinton/matmoms-tracker"
+
+# Keep the Mac awake for the whole run (incl. the network wait). Without this
+# it drops back to sleep mid-run: aborted days (Nov 19, 26) and partial runs.
+# -i: no idle sleep, -s: no system sleep on AC power.
+if [ -z "$MATMOMS_CAFFEINATED" ]; then
+    export MATMOMS_CAFFEINATED=1
+    exec /usr/bin/caffeinate -i -s /bin/bash "$0" "$@"
+fi
+
 cd "$BASE"
 source .venv/bin/activate
 [ -f "$BASE/.env" ] && set -a && source "$BASE/.env" && set +a
