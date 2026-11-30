@@ -129,6 +129,29 @@ def _normalize_brand(text: str) -> str:
     return text.strip()
 
 
+# Store brands used as the `brand` of generic produce (e.g. "Bananer 1kg"
+# with brand=Garant). When the name doesn't start with them, the product is
+# sold under every chain's own label, so brand must not be a gate.
+_STORE_BRANDS = {"garant", "ica", "coop", "eldorado", "änglamark", "xtra"}
+
+
+def _target_brand(product: "Product") -> str:
+    """Brand to gate on, taken from the curated `brand` field.
+
+    Guessing the brand from the name (_extract_brand) swallows product words
+    not in its hard-coded list ("Scan Bacon 140g" -> "scan bacon"), which then
+    made the non-brand-overlap check reject exact matches. Only fall back to
+    name extraction when the field is empty.
+    """
+    brand = _normalize_brand(getattr(product, "brand", None) or "")
+    if not brand:
+        return _normalize_brand(_extract_brand(product.canonical_name))
+    name = product.canonical_name.lower()
+    if not name.startswith(brand + " ") and brand in _STORE_BRANDS:
+        return ""  # generic produce
+    return brand
+
+
 def best_match(
     items: list[dict],
     product: "Product",
@@ -153,7 +176,7 @@ def best_match(
     canonical = product.canonical_name
     canonical_lower = canonical.lower()
     target_vol = normalize_volume(canonical)
-    target_brand = _normalize_brand(_extract_brand(canonical))
+    target_brand = _target_brand(product)
 
     # Strip size/percentage from canonical for keyword matching
     canonical_clean = re.sub(r"\s+\d+(?:[.,]\d+)?\s*(?:L|l|dl|cl|ml|kg|g)\s*$", "", canonical_lower)
@@ -196,12 +219,21 @@ def best_match(
 
         # === CHECK 2: VARIANT (eko, laktosfri, light must match exactly) ===
         if not reject_reason:
-            item_is_eko = any(w in item_name.split() for w in ("eko", "ekologisk", "ekologiska"))
+            # Eko is often only in the manufacturer field ("Garant Eko")
+            item_words = item_name.split() + item_brand.split()
+            item_is_eko = any(w in item_words for w in ("eko", "ekologisk", "ekologiska"))
             item_is_laktosfri = "laktosfri" in item_name
             item_is_light = any(w in item_name for w in ("lätt", "light"))
+            # Fat/strength percentages that both sides state must agree
+            # ("Fläskfärs 10%" is a different product from "Fläskfärs 20%")
+            target_pcts = set(re.findall(r"(\d+(?:[.,]\d+)?)\s*%", canonical_lower))
+            item_pcts = set(re.findall(r"(\d+(?:[.,]\d+)?)\s*%", item_name))
+            norm = lambda s: {x.replace(",", ".") for x in s}
 
             if item_is_eko != target_is_eko:
                 reject_reason = f"eko mismatch: target={target_is_eko}, got={item_is_eko}"
+            elif target_pcts and item_pcts and not (norm(target_pcts) & norm(item_pcts)):
+                reject_reason = f"percent mismatch: target={target_pcts}, got={item_pcts}"
             elif item_is_laktosfri != target_is_laktosfri:
                 reject_reason = f"laktosfri mismatch: target={target_is_laktosfri}, got={item_is_laktosfri}"
             # Only check light for dairy products
