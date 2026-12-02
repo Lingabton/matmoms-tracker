@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -14,6 +16,7 @@ from matmoms.db.models import Product, ScrapeRun, Store
 from matmoms.scrapers.coop import CoopScraper
 from matmoms.scrapers.ica import IcaScraper
 from matmoms.scrapers.willys import WillysScraper
+from matmoms.tz import now as _now
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +68,51 @@ def _filter_products_for_chain(
     return filtered
 
 
+def daily_slice(
+    products: list[Product], n_slices: int, store_index: int, day: date
+) -> list[Product]:
+    """Rotating 1/n_slices subset of products for one store on one day.
+
+    Products are put in a fixed pseudo-random order (seeded on product id,
+    so slices mix categories instead of following DB order), then cut into
+    n_slices slices. Store i takes slice (day + i) % n: each store cycles
+    through every product every n days, and on any day the chain's stores
+    together cover the whole basket (given >= n stores).
+    """
+    if n_slices <= 1:
+        return products
+    ordered = sorted(
+        products,
+        key=lambda p: hashlib.sha256(str(p.id).encode()).hexdigest(),
+    )
+    k = (day.toordinal() + store_index) % n_slices
+    return ordered[k::n_slices]
+
+
+NETWORK_ERRORS = ("ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED",
+                  "ERR_NETWORK_CHANGED", "ERR_CONNECTION_RESET")
+
+
+def _is_network_failure(run: ScrapeRun) -> bool:
+    return run.status == "failed" and any(
+        e in (run.error_message or "") for e in NETWORK_ERRORS
+    )
+
+
+async def _wait_for_network(max_wait_s: int = 900, every_s: int = 15) -> bool:
+    """Poll until a TCP connection to a public host succeeds."""
+    for _ in range(max_wait_s // every_s):
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection("1.1.1.1", 443), timeout=5
+            )
+            writer.close()
+            return True
+        except (OSError, asyncio.TimeoutError):
+            await asyncio.sleep(every_s)
+    return False
+
+
 class ScrapeRunner:
     """Orchestrates scraping across chains and stores."""
 
@@ -76,7 +124,7 @@ class ScrapeRunner:
         """Load stores from database, grouped by chain."""
         from sqlalchemy import select
 
-        stmt = select(Store)
+        stmt = select(Store).order_by(Store.id)
         if chain_filter:
             stmt = stmt.where(Store.chain_id == chain_filter)
 
@@ -180,17 +228,38 @@ class ScrapeRunner:
                     f"after excluding other chains' store brands"
                 )
 
-                for store in stores:
-                    logger.info(f"Scraping {chain_id}: {store.name}")
-                    scraper = scraper_cls(store, chain_products, browser)
+                today = _now().date()
+                n_slices = scraper_cls.rotation_slices
+                for store_index, store in enumerate(stores):
+                    store_products = daily_slice(
+                        chain_products, n_slices, store_index, today
+                    )
+                    logger.info(
+                        f"Scraping {chain_id}: {store.name} "
+                        f"({len(store_products)} products"
+                        + (f", rotation 1/{n_slices}" if n_slices > 1 else "")
+                        + ")"
+                    )
 
-                    try:
-                        run = await scraper.run(self.db)
-                        runs.append(run)
-                    except Exception as e:
-                        logger.error(
-                            f"Store scrape failed: {store.name}: {e}"
-                        )
+                    for attempt in range(2):
+                        scraper = scraper_cls(store, store_products, browser)
+                        try:
+                            run = await scraper.run(self.db)
+                            runs.append(run)
+                        except Exception as e:
+                            logger.error(
+                                f"Store scrape failed: {store.name}: {e}"
+                            )
+                            break
+                        # Network dropped (e.g. Mac sleep/wifi): wait for it
+                        # and retry once instead of failing every later store.
+                        if attempt == 0 and _is_network_failure(run):
+                            logger.warning(
+                                f"{store.name}: network lost — waiting to retry"
+                            )
+                            if await _wait_for_network():
+                                continue
+                        break
 
             finally:
                 await browser.close()

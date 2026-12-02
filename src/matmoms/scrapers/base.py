@@ -34,6 +34,15 @@ RETRY_DELAYS = [1.0, 3.0, 9.0]  # Exponential backoff
 DEFAULT_DELAY_BETWEEN_PRODUCTS = 1.5  # seconds
 
 
+class ScrapeAborted(Exception):
+    """Stop the current store run early but keep what was already found.
+
+    Used when continuing would only produce fake "not found" results, e.g.
+    the retailer is rate-limiting us. The run is saved with status "partial"
+    and the reason in error_message.
+    """
+
+
 @dataclass
 class RawPriceResult:
     """Raw scraped price data for a single product in a single store."""
@@ -335,12 +344,12 @@ def _trim_payload(raw_data: dict) -> dict:
             k: item[k] for k in ("name", "ean") if k in item
         }
         # Keep brand from whichever key exists
-        for bk in ("brand", "manufacturerName"):
+        for bk in ("brand", "manufacturerName", "manufacturer"):
             if bk in item:
                 trimmed["api_item"][bk] = item[bk]
                 break
         # Keep size info
-        for sk in ("packSizeDescription", "packageSizeInformation", "packageSize"):
+        for sk in ("packSizeDescription", "packageSizeInformation", "packageSize", "displayVolume"):
             if sk in item:
                 trimmed["api_item"][sk] = item[sk]
                 break
@@ -366,6 +375,9 @@ class BaseScraper(ABC):
 
     chain_id: str
     delay_between_products: float = DEFAULT_DELAY_BETWEEN_PRODUCTS
+    # >1: each store scrapes a rotating 1/N slice of the products per day
+    # (see runner.daily_slice). For chains that rate-limit hard.
+    rotation_slices: int = 1
 
     def __init__(self, store: Store, products: list[Product], browser: Browser):
         self.store = store
@@ -459,6 +471,8 @@ class BaseScraper(ABC):
                 if not result.error:
                     return result
                 last_error = result.error
+            except ScrapeAborted:
+                raise
             except Exception as e:
                 last_error = str(e)
 
@@ -563,6 +577,8 @@ class BaseScraper(ABC):
                             f"in {self.store.name}"
                         )
 
+                except ScrapeAborted:
+                    raise
                 except Exception as e:
                     missed += 1
                     logger.error(
@@ -575,6 +591,11 @@ class BaseScraper(ABC):
                     await asyncio.sleep(self.delay_between_products)
 
             scrape_run.status = "completed"
+
+        except ScrapeAborted as e:
+            scrape_run.status = "partial"
+            scrape_run.error_message = str(e)
+            logger.warning(f"Scrape run stopped early for {self.store.name}: {e}")
 
         except Exception as e:
             scrape_run.status = "failed"

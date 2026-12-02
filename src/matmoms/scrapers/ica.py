@@ -10,6 +10,7 @@ Falls back to DOM scraping with data-test="fop-*" selectors.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -17,7 +18,7 @@ import re
 from playwright.async_api import Browser, Page, Response
 
 from matmoms.db.models import Product, Store
-from matmoms.scrapers.base import BaseScraper, RawPriceResult, best_match
+from matmoms.scrapers.base import BaseScraper, RawPriceResult, ScrapeAborted, best_match
 
 logger = logging.getLogger(__name__)
 
@@ -25,13 +26,34 @@ ICA_LANDING_URL = "https://handla.ica.se"
 ICA_STORE_API = "https://handla.ica.se/api/store/v1"
 ICA_SHOP_BASE = "https://handlaprivatkund.ica.se"
 
+# ICA's search API sits behind a rate-based AWS WAF rule. At the old pace
+# (~1.5 s/product, several terms each) it answered HTTP 405 after ~2.5 min,
+# and every later product was silently counted as "not found" — so ICA
+# coverage was always the same first ~55 products. We now go slower, rotate
+# which products each store covers per day, and when blocked we back off
+# (respect the limit) rather than keep hammering or change identity.
+ICA_BLOCK_STATUSES = {403, 405, 429}
+ICA_DELAY_BETWEEN_TERMS = 2.0      # seconds between search-term requests
+ICA_BACKOFF_SECONDS = [300, 600]   # pauses after the 1st and 2nd block
+ICA_ROTATION_SLICES = 4            # each store covers 1/4 of products per day
+
+
+class IcaRateLimited(Exception):
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
 
 class IcaScraper(BaseScraper):
     chain_id = "ica"
+    delay_between_products = 6.0
+    rotation_slices = ICA_ROTATION_SLICES
 
     def __init__(self, store: Store, products: list[Product], browser: Browser):
         super().__init__(store, products, browser)
         self._account_id: str | None = None
+        self._blocks = 0
+        self._searched = 0
 
     async def select_store(self, page: Page) -> None:
         """Resolve store accountId and navigate to the store page."""
@@ -181,11 +203,20 @@ class IcaScraper(BaseScraper):
         )
 
         search_terms = self._build_search_terms(product)
+        self._searched += 1
 
-        for term in search_terms:
-            api_result = await self._search_via_api(page, term, result, product)
+        i = 0
+        while i < len(search_terms):
+            if i > 0:
+                await asyncio.sleep(ICA_DELAY_BETWEEN_TERMS)
+            try:
+                api_result = await self._search_via_api(page, search_terms[i], result, product)
+            except IcaRateLimited as e:
+                await self._handle_block(e)
+                continue  # retry the same term after backing off
             if api_result and api_result.found:
                 return api_result
+            i += 1
 
         # Not found via API — report as not found rather than risk mismatch
         result.found = False
@@ -222,13 +253,33 @@ class IcaScraper(BaseScraper):
                 api_url,
             )
 
-            if data and "error" not in data:
-                return self._parse_api_response(data, result, api_url, product)
-
         except Exception as e:
             logger.debug(f"ICA API call failed: {e}")
+            return None
 
+        if data and data.get("error") in ICA_BLOCK_STATUSES:
+            raise IcaRateLimited(data["error"])
+        if data and "error" not in data:
+            return self._parse_api_response(data, result, api_url, product)
+        if data:
+            logger.debug(f"ICA API error for '{search_term}': {data.get('error')}")
         return None
+
+    async def _handle_block(self, e: IcaRateLimited) -> None:
+        """Back off when ICA rate-limits us; give up on the store if it persists."""
+        self._blocks += 1
+        if self._blocks > len(ICA_BACKOFF_SECONDS):
+            raise ScrapeAborted(
+                f"ICA rate-limited ({e}) after {self._searched} of "
+                f"{len(self.products)} products; stopped after "
+                f"{len(ICA_BACKOFF_SECONDS)} backoffs"
+            )
+        pause = ICA_BACKOFF_SECONDS[self._blocks - 1]
+        logger.warning(
+            f"ICA rate-limited ({e}) at {self.store.name} after "
+            f"{self._searched} products — backing off {pause}s"
+        )
+        await asyncio.sleep(pause)
 
     def _parse_api_response(
         self, data: dict, result: RawPriceResult, source_url: str, product: Product
