@@ -41,6 +41,9 @@ sleep 2
 matmoms scrape --headless -v >> "$LOG" 2>&1 || echo "Scrape had errors" >> "$LOG"
 echo "=== Scrape finished at $(date) ===" >> "$LOG"
 
+# Flag wrong-product matches (non-destructive; feeds passthroughV2)
+python "$BASE/scripts/audit_matches.py" >> "$LOG" 2>&1 || echo "Audit failed" >> "$LOG"
+
 # Export data
 python "$BASE/scripts/export_site_data.py" >> "$LOG" 2>&1
 echo "=== Export finished at $(date) ===" >> "$LOG"

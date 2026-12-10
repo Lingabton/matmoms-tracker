@@ -140,6 +140,18 @@ def export():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     # Main file: lightweight for public dashboard
+    # Robust pass-through (method v2: same item, log changes, flagged
+    # mismatches excluded, bootstrap CI). Published alongside the legacy
+    # figures; see scripts/passthrough_robust.py for the method.
+    try:
+        import sqlite3
+
+        from passthrough_robust import DB as _PT_DB, compute as _pt_compute
+
+        data["passthroughV2"] = _pt_compute(sqlite3.connect(_PT_DB))
+    except Exception as e:  # never block the daily export on this
+        print(f"Skipping passthroughV2: {e}")
+
     out_path = OUTPUT_DIR / "latest.json"
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
