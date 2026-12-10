@@ -115,24 +115,29 @@ fetch('https://matmoms.se/data/latest.json')
       const pt = summary.passThroughPercent;
       const cls = pt >= 80 ? 'good' : pt >= 40 ? 'mid' : 'bad';
       const maxPt = Math.max(...byChain.map(c => Math.abs(c.passThroughPercent || 0)), 100);
+      const fmt = n => Math.round(n).toLocaleString('sv-SE');
+      const drop = Number(expectedDropPercent).toLocaleString('sv-SE', { maximumFractionDigits: 1 });
+      const ci = summary.passThroughCi95;
+      const sr = summary.passThroughShortRun;
 
       el.innerHTML = `
         <div class="header">
           <a class="logo" href="https://matmoms.se" target="_blank">mat<span>moms</span></a>
           <span class="badge">Live data</span>
         </div>
-        <h2>Matpriserna sjönk med</h2>
-        <div class="big-num ${cls}">${pt.toFixed(0)}%</div>
-        <div class="subtitle">av förväntade ${expectedDropPercent}% — baserat på ${summary.foundObservations.toLocaleString('sv-SE')} prisobservationer</div>
-        ${byChain.map(c => {
-          const cpt = c.passThroughPercent || 0;
+        <h2>Så mycket av momssänkningen har nått kunderna</h2>
+        <div class="big-num ${cls}">${fmt(pt)}&nbsp;%</div>
+        <div class="subtitle">av den väntade prissänkningen på ${drop}&nbsp;%, sedan mars${ci ? ` (95 % KI ${fmt(ci[0])}–${fmt(ci[1])})` : ''}.${sr != null ? ` De första två veckorna: ${fmt(sr)}&nbsp;%.` : ''}</div>
+        ${byChain.filter(c => c.passThroughPercent != null).map(c => {
+          const cpt = c.passThroughPercent;
           const w = Math.max(3, Math.abs(cpt) / maxPt * 100);
           return `<div class="chain">
             <span class="chain-name">${c.chainName}</span>
             <div class="track"><div class="fill" style="width:${w}%;background:${COLORS[c.chain]}"></div></div>
-            <span class="val">${cpt.toFixed(0)}%</span>
+            <span class="val">${fmt(cpt)}&nbsp;%</span>
           </div>`;
         }).join('')}
+        <div class="subtitle" style="margin-top:8px">Samma vara i samma butik före och efter 1 april. Ej justerat för inflation.</div>
         <div class="footer">
           <a href="https://matmoms.se" target="_blank">matmoms.se →</a>
           <span class="updated">Uppdaterad ${updated}</span>

@@ -55,6 +55,11 @@ def _windows(con) -> dict[str, tuple[str, str]]:
     return {"baseline": BASELINE, "shortRun": SHORT_RUN, "longRun": (start, last)}
 
 
+def _categories(con) -> dict[int, str]:
+    return dict(con.execute(
+        "SELECT p.id, p.category_id FROM products p"))
+
+
 def _load(con, lo: str, hi: str) -> dict[tuple, tuple[float, str, str]]:
     """(product_id, store_id) -> (median price, modal item key, chain)."""
     has_audit = con.execute(
@@ -106,6 +111,7 @@ def _estimate(pairs: list[tuple[int, float]], seed: int = 0) -> dict:
 def compute(con) -> dict:
     w = _windows(con)
     base = _load(con, *w["baseline"])
+    cats = _categories(con)
     out = {
         "method": "v2",
         "expectedDropPct": round((1 - 1.06 / 1.12) * 100, 2),
@@ -114,6 +120,7 @@ def compute(con) -> dict:
     for name in ("shortRun", "longRun"):
         cur = _load(con, *w[name])
         pairs_by_chain = defaultdict(list)
+        pairs_by_cat = defaultdict(list)
         stats = Counter()
         for key, (p0, item0, ch) in base.items():
             if key not in cur:
@@ -129,7 +136,11 @@ def compute(con) -> dict:
                 continue
             pairs_by_chain[ch].append((key[0], d))
             pairs_by_chain["all"].append((key[0], d))
+            pairs_by_cat[cats.get(key[0], "")].append((key[0], d))
         out[name] = {ch: _estimate(p) for ch, p in sorted(pairs_by_chain.items())}
+        out[name]["_byCategory"] = {
+            c: _estimate(p) for c, p in sorted(pairs_by_cat.items()) if len(p) >= 20
+        }
         out[name]["_excluded"] = dict(stats)
     return out
 

@@ -37,14 +37,32 @@ export function Methodology() {
           <p>
             Kedjornas sökmotorer returnerar inte alltid rätt produkt.
             Strikt matchning minimerar felkällor men sänker träffsäkerheten.
-            Coop-matchning har kända problem med liknande produktnamn.
+            Vi granskar historiken i efterhand och utesluter observationer där
+            fel vara matchats (t.ex. annan fetthalt, annat varumärke eller en
+            helt annan produkt). Priserna kommer från kedjornas e-handel, som
+            kan skilja sig från priset i butik.
+          </p>
+        </div>
+        <div className="method-item">
+          <h4>Genomslag av momssänkningen</h4>
+          <p>
+            Vi jämför samma vara i samma butik före (30–31 mars) och efter
+            momssänkningen. Kampanjpriser och felmatchningar räknas inte med,
+            och prisändringar över 40&nbsp;% utesluts eftersom de nästan alltid
+            beror på att fel vara matchats. Vi redovisar två siffror: de första
+            två veckorna (1–14 april), då inflationen inte hunnit påverka, och
+            genomslaget sedan mars, som inte är inflationsjusterat. Stigande
+            priser av andra skäl gör att den siffran snarare underskattar
+            genomslaget. Osäkerhetsintervallen (95&nbsp;%) bygger på
+            bootstrap över produkter.
           </p>
         </div>
 
         <div className="formula-block">
-{`Prisjustering (genomslag av momssänkning):
-genomslag = (baslinjepris − nytt pris) / (baslinjepris × 0.0536)
-där 0.0536 = 1 − 1.06/1.12 = förväntad prissänkning`}
+{`Genomslag av momssänkningen (metod v2, december 2026):
+genomslag = medel( ln(nytt pris / baslinjepris) ) / ln(1,06 / 1,12)
+där ln(1,06/1,12) ≈ −5,5 % = förväntad prisförändring vid fullt genomslag
+100 % = hela momssänkningen har nått kunden, 0 % = inget av den`}
         </div>
       </div>
     </div>

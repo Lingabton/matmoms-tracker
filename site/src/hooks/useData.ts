@@ -13,6 +13,11 @@ export interface SiteData {
     totalChains: number;
     daysOfData: number;
     passThroughPercent?: number;
+    passThroughCi95?: [number, number];
+    passThroughShortRun?: number;
+    passThroughShortRunCi95?: [number, number];
+    passThroughNote?: string;
+    legacyPassThroughPercent?: number;
   };
   baseline: {
     daily: { date: string; total: number; found: number }[];
@@ -28,7 +33,10 @@ export interface SiteData {
     hitRate: number;
     avgPrice: number | null;
     stores: number;
-    passThroughPercent?: number;
+    passThroughPercent?: number | null;
+    passThroughCi95?: [number, number] | null;
+    passThroughShortRun?: number | null;
+    legacyPassThroughPercent?: number;
     verified?: boolean;
   }[];
   byCategory: {
@@ -38,7 +46,9 @@ export interface SiteData {
     found: number;
     hitRate: number;
     avgPrice: number | null;
-    passThroughPercent?: number;
+    passThroughPercent?: number | null;
+    passThroughCi95?: [number, number] | null;
+    legacyPassThroughPercent?: number;
   }[];
   byCity: {
     city: string;

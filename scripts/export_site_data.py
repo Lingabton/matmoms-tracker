@@ -100,6 +100,42 @@ def flag_outliers(c) -> int:
     return flagged
 
 
+def _apply_v2(data: dict, v2: dict) -> None:
+    """Make the public passThroughPercent fields use method v2.
+
+    passThroughPercent = since-March pass-through (not inflation-adjusted);
+    passThroughShortRun = first two weeks after the cut. The old mean-of-
+    ratios values are kept as legacyPassThroughPercent for transparency.
+    """
+    if not data.get("isPostCut"):
+        return
+    long_run, short_run = v2["longRun"], v2["shortRun"]
+    s = data["summary"]
+    s["legacyPassThroughPercent"] = s.get("passThroughPercent")
+    s["passThroughPercent"] = long_run["all"]["passthrough"]
+    s["passThroughCi95"] = long_run["all"]["ci95"]
+    s["passThroughShortRun"] = short_run["all"]["passthrough"]
+    s["passThroughShortRunCi95"] = short_run["all"]["ci95"]
+    s["passThroughNote"] = (
+        "Genomslag sedan mars (ej inflationsjusterat), samma vara i samma butik "
+        "före och efter, alla tre kedjor. Första två veckorna: "
+        f"{short_run['all']['passthrough']:.0f} %."
+    )
+    for ch in data["byChain"]:
+        lr, sr = long_run.get(ch["chain"]), short_run.get(ch["chain"])
+        ch["legacyPassThroughPercent"] = ch.get("passThroughPercent")
+        ch["passThroughPercent"] = lr["passthrough"] if lr else None
+        ch["passThroughCi95"] = lr["ci95"] if lr else None
+        ch["passThroughShortRun"] = sr["passthrough"] if sr else None
+        ch["verified"] = lr is not None
+    cats = long_run.get("_byCategory", {})
+    for cat in data["byCategory"]:
+        est = cats.get(cat["categoryId"])
+        cat["legacyPassThroughPercent"] = cat.get("passThroughPercent")
+        cat["passThroughPercent"] = est["passthrough"] if est else None
+        cat["passThroughCi95"] = est["ci95"] if est else None
+
+
 def export():
     engine = get_engine()
     today = date.today()
@@ -148,7 +184,9 @@ def export():
 
         from passthrough_robust import DB as _PT_DB, compute as _pt_compute
 
-        data["passthroughV2"] = _pt_compute(sqlite3.connect(_PT_DB))
+        v2 = _pt_compute(sqlite3.connect(_PT_DB))
+        data["passthroughV2"] = v2
+        _apply_v2(data, v2)
     except Exception as e:  # never block the daily export on this
         print(f"Skipping passthroughV2: {e}")
 
